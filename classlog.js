@@ -16,7 +16,8 @@
       <button id="clSave" class="reset" style="position:static">Save this run</button>
     </div>
     <div id="clStatus" class="help" style="margin:8px 0"></div>
-    <div style="overflow-x:auto"><table id="clTable" style="width:100%;border-collapse:collapse;font-size:13px"></table></div>`;
+    <div style="overflow-x:auto"><table id="clTable" style="width:100%;border-collapse:collapse;font-size:13px"></table></div>
+    <p id="clAverage" class="help" aria-live="polite"></p>`;
   const anchor = document.getElementById("takeaway");
   (anchor && anchor.parentElement ? anchor.parentElement : document.body).appendChild(box);
   const $c = id => document.getElementById(id);
@@ -40,7 +41,7 @@
   }
   async function call(opts) {
     let res;
-    try { res = await fetch("/api/runs" + (opts ? "" : "?sim=" + encodeURIComponent(simId)), opts); }
+    try { res = await fetch("/api/runs" + (opts ? "" : "?summary=1&sim=" + encodeURIComponent(simId)), opts); }
     catch (err) { throw new Error("NOAPI"); }   // no server at all (e.g. the page opened as a file)
     const type = res.headers.get("content-type") || "";
     if (!type.includes("json")) throw new Error("NOAPI");
@@ -54,7 +55,15 @@
       : "Class log problem: " + err.message);
   }
   async function load() {
-    try { rows = await call(); draw(); status(rows.length ? rows.length + " saved run(s), newest first." : "No saved runs yet. Save the first one."); }
+    try {
+      const log = await call();
+      rows = log.rows;
+      draw();
+      const average = log.firstCardAverage;
+      $c("clAverage").textContent = "Average pilots that stop the project across all saved runs: " +
+        (average === null ? "no values yet" : Number(average).toFixed(1) + "%");
+      status(rows.length ? rows.length + " saved run(s) shown, newest first." : "No saved runs yet. Save the first one.");
+    }
     catch (err) { explain(err); }
   }
   $c("clSave").addEventListener("click", async () => {

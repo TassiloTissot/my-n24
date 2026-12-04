@@ -27,9 +27,19 @@ export default async function handler(req, res) {
     }
     if (req.method === "GET") {
       const sim = clean(req.query.sim, 120);
-      const rows = await sql`SELECT id, nickname, note, settings, results, created_at
-                             FROM runs WHERE sim = ${sim} ORDER BY id DESC LIMIT 30`;
-      return res.status(200).json(rows);
+      const [log] = await sql`WITH saved_runs AS (
+        SELECT id, nickname, note, settings, results, created_at
+        FROM runs WHERE sim = ${sim}
+      ), recent AS (
+        SELECT * FROM saved_runs ORDER BY id DESC LIMIT 30
+      )
+      SELECT
+        COALESCE((SELECT jsonb_agg(recent ORDER BY id DESC) FROM recent), '[]'::jsonb) AS rows,
+        (SELECT AVG(CASE
+          WHEN results->0->>'value' ~ '^(100|[0-9]{1,2})%$'
+          THEN rtrim(results->0->>'value', '%')::numeric
+        END) FROM saved_runs) AS "firstCardAverage"`;
+      return res.status(200).json(req.query.summary === "1" ? log : log.rows);
     }
     if (req.method === "POST") {
       const b = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
