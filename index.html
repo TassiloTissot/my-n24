@@ -132,6 +132,18 @@ const SIM = {
     // Block 1: simulate pilots; for each one the observed d, and (if we continue) the main study and its true power
     const powers = [];
     const mainNs = [];
+    const lowerBoundPowers = [];
+    const lowerBoundNs = [];
+    const zInterval = 1.2815515655; // Two-sided 80% normal interval
+
+    function planMainStudy(planningD) {
+      return Math.max(2, Math.ceil(2 * Math.pow((zAlpha + zPower) / planningD, 2)));
+    }
+
+    function truePower(mainN) {
+      const shift = p.d * Math.sqrt(mainN / 2);
+      return 1 - normCdf(zAlpha - shift) + normCdf(-zAlpha - shift);
+    }
     let stopped = 0;
     for (let i = 0; i < nPilots; i++) {
       // draw both pilot groups, keeping only running sums (fast): count, sum, sum of squares
@@ -153,12 +165,19 @@ const SIM = {
         stopped++;
         continue;
       }
-      // sample size per group that gives 80% power if the true d were dHat
-      const mainN = Math.max(2, Math.ceil(2 * Math.pow((zAlpha + zPower) / dHat, 2)));
-      // power the main study really has, at the TRUE d (two-sided test, normal approximation)
-      const shift = p.d * Math.sqrt(mainN / 2);
-      powers.push(1 - normCdf(zAlpha - shift) + normCdf(-zAlpha - shift));
+      const mainN = planMainStudy(dHat);
+      powers.push(truePower(mainN));
       mainNs.push(mainN);
+
+      // Delta-method standard error for Cohen's d in two equal-sized groups.
+      const pilotDf = 2 * p.pilotN - 2;
+      const pilotSE = Math.sqrt(2 / p.pilotN + dHat ** 2 / (2 * pilotDf));
+      const lowerBound = dHat - zInterval * pilotSE;
+      if (lowerBound > 0) {
+        const lowerBoundN = planMainStudy(lowerBound);
+        lowerBoundPowers.push(truePower(lowerBoundN));
+        lowerBoundNs.push(lowerBoundN);
+      }
     }
     // Block 2: summaries
     const go = powers.length;
@@ -169,29 +188,34 @@ const SIM = {
     let under50 = 0;
     for (const v of powers) if (v < 0.5) under50++;
     // histogram of achieved power in 10 bins (power 1.0 goes into the last bin)
-    const bins = [];
-    const labels = [];
-    for (let b = 0; b < 10; b++) {
-      bins.push(0);
-      labels.push(b * 10 + "-" + (b * 10 + 10));
+    const labels = Array.from({ length: 10 }, (_, b) => b * 10 + "-" + (b * 10 + 10));
+    function histogram(studyPowers) {
+      const bins = Array(labels.length).fill(0);
+      for (const power of studyPowers) bins[Math.min(9, Math.floor(power * 10))]++;
+      return bins.map(count => studyPowers.length ? round(count / studyPowers.length * 100, 1) : 0);
     }
-    for (const v of powers) bins[Math.min(9, Math.floor(v * 10))]++;
-    const shares = bins.map(c => go > 0 ? round(c / go * 100, 1) : 0);
+    const lowerBoundGo = lowerBoundPowers.length;
     const medPower = go > 0 ? median(powers) : NaN;
     return {
       cards: [
         { label: "Pilots that stop the project", value: Math.round(stopped / nPilots * 100) + "%", note: "pilot d not above the threshold" },
         { label: "Median power of main studies", value: go > 0 ? Math.round(medPower * 100) + "%" : "none run", note: "true power; the plan was 80%" },
         { label: "Main studies under 50% power", value: go > 0 ? Math.round(under50 / go * 100) + "%" : "none run", note: "of the studies that go ahead" },
-        { label: "Median main-study size", value: go > 0 ? median(mainNs) + " per group" : "none run", note: "planned from the pilot d" }
+        { label: "Median main-study size", value: go > 0 ? median(mainNs) + " per group" : "none run", note: "planned from the pilot d" },
+        { label: "Main studies planned using the lower bound", value: lowerBoundGo + " of " + go, note: "among pilots that pass the follow-up rule" },
+        { label: "Lower-bound median power", value: lowerBoundGo ? Math.round(median(lowerBoundPowers) * 100) + "%" : "none run", note: "among main studies planned using the lower bound" },
+        { label: "Lower-bound median sample size", value: lowerBoundGo ? median(lowerBoundNs).toLocaleString("en-US") + " per group" : "none run", note: "planned from the lower bound of the 80% CI" }
       ],
       chart: {
         type: "bar",
         title: "How much power the main studies really have",
         xLabel: "True power of the main study (%)",
-        yLabel: "% of main studies that go ahead",
+        yLabel: "% of studies run by each strategy",
         x: labels,
-        series: [{ name: "Main studies", values: shares }]
+        series: [
+          { name: "Pilot estimate (" + go + " studies)", values: histogram(powers) },
+          { name: "80% CI lower bound (" + lowerBoundGo + " studies)", values: histogram(lowerBoundPowers) }
+        ]
       },
       stopped: stopped / nPilots, go: go, medPower: medPower, under50: go > 0 ? under50 / go : 0
     };
@@ -200,11 +224,12 @@ const SIM = {
     if (r.go === 0) {
       return "With these settings no pilot passes the follow-up rule, so no main study is run (" + Math.round(r.stopped * 100) + "% of pilots stop).";
     }
-    return "Researchers plan every main study for 80% power, but with a true effect of d = " + p.d.toFixed(1) + " and " + p.pilotN + " per group in the pilot, the median main study has " + Math.round(r.medPower * 100) + "% true power and " + Math.round(r.under50 * 100) + "% of the studies that go ahead have under 50%. The pilot d is a noisy guess of the true d, and a rule that continues only on promising pilots selects the pilots that overestimate it.";
+    return "With the pilot-estimate strategy, researchers plan every main study for 80% power, but with a true effect of d = " + p.d.toFixed(1) + " and " + p.pilotN + " per group in the pilot, the median main study has " + Math.round(r.medPower * 100) + "% true power and " + Math.round(r.under50 * 100) + "% of the studies that go ahead have under 50%. The pilot d is a noisy guess of the true d, and a rule that continues only on promising pilots selects the pilots that overestimate it.";
   },
   methodology: {
     how: "For each of up to 1,000 simulated pilots (500 when the pilot has 60 per group, to keep the page fast), two groups of the chosen size are drawn from normal distributions with SD 1 whose means differ by the true d (fixed random seed). The pilot's observed d is the mean difference divided by the pooled SD. If it is not above the threshold (or not positive) the project stops. Otherwise the researcher plans the main study for 80% power at the observed d, using n per group = 2*((1.96 + 0.8416) / d_observed)^2. We then compute the power this study really has at the true d. Because only promising pilots continue, the observed d of the continuing pilots tends to be inflated, which is the follow-up bias discussed by Albers and Lakens, who also show that the choice of effect size estimator matters.",
     assumptions: [
+      "Both strategies use the same pilot estimates and follow-up cutoff. The second sizes the main study for 80% power at the lower end of an approximate two-sided 80% confidence interval for Cohen's d. It skips pilots with a lower bound of zero or less. Each histogram shows percentages among the main studies run by that strategy.",
       "A two-group between-subject design, normal data with equal SD, a two-sided test at alpha = .05, power computed with the normal approximation.",
       "The follow-up rule is a threshold on the pilot d. Albers and Lakens describe follow-up when the required sample size is feasible; a threshold on d is a simple stand-in for this.",
       "The plain Cohen's d is used as the effect size estimator; the paper also compares other estimators (eta-squared, omega-squared, epsilon-squared).",
